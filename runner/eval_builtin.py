@@ -109,6 +109,7 @@ def normalized_cases(source: EvaluationInput, *, lane: str | None = None) -> tup
                 "authored_id": case.authored_id,
                 "display_name": case.display_name,
                 "skill": case.skill,
+                "skill_exposure_policy": "baseline-none/candidate-tested-only/v1",
                 "source_input": case.source_input,
                 "source_path": source_ref.submitted_path if source_ref else str(source.source_path),
                 "source_sha256": source_ref.sha256 if source_ref else source.sha256,
@@ -595,6 +596,10 @@ class SkillAblationAdapter:
             source = (self._root / "skills" / skill).resolve()
             if not source.is_relative_to((self._root / "skills").resolve()) or not (source / "SKILL.md").is_file():
                 raise ValueError(f"skill under test has no safe SKILL.md: {source}")
+            for fixture in case.project_data.get("fixture_files", []):
+                parts = Path(fixture["path"]).parts
+                if parts and parts[0] in {".opencode", ".agents", ".claude", "opencode.json", "opencode.jsonc"}:
+                    raise ValueError(f"skill fixture overlaps evaluation configuration: {fixture['path']}")
 
     @contextmanager
     def prepare_pair(self, case: NormalizedCase, iteration: int) -> Iterator[tuple[SkillSide, SkillSide]]:
@@ -624,8 +629,6 @@ class SkillAblationAdapter:
                 else:
                     agent_name = "skill-baseline"
                     agent_doc = self._baseline_agent()
-                    shutil.copytree(self._root / "skills", target / ".opencode" / "skills", dirs_exist_ok=True)
-                    shutil.rmtree(target / ".opencode" / "skills" / skill)
                 (target / ".opencode" / "agents" / f"{agent_name}.md").write_text(agent_doc, encoding="utf-8")
                 (judge / ".opencode" / "agents" / f"{JUDGE_AGENT}.md").write_text(
                     "---\ndescription: Evaluation judge\nmode: primary\npermissions:\n  - action: \"*\"\n    resource: \"*\"\n    effect: deny\n---\n\n" + JUDGE_SYSTEM,
@@ -646,7 +649,7 @@ class SkillAblationAdapter:
 
     @staticmethod
     def _candidate_agent(skill: str) -> str:
-        return f"""---\ndescription: Isolated behavioral target for one Loom skill.\nmode: primary\npermissions:\n  - action: shell\n    resource: \"*\"\n    effect: deny\n  - action: edit\n    resource: \"*\"\n    effect: deny\n  - action: subagent\n    resource: \"*\"\n    effect: deny\n---\n\nLoad the native skill `{skill}` before answering the user prompt. Apply that skill's practitioner guidance faithfully.\n\nThis ablation is reasoning-only. Do not create, edit, or persist files and do not use shell or other mutation paths. If the skill normally calls for a durable artifact, apply its content and format methodology but return the complete artifact inline in your final response instead. The judge must observe the full requested result on the same output surface as the baseline.\n\nDo not discuss the evaluation harness, grading criteria, or the fact that this is an evaluation. Do not load Reviewer/Critic companion methodology unless the user prompt itself calls for that role.\n"""
+        return f"""---\ndescription: Isolated behavioral target for one Loom skill.\nmode: primary\npermissions:\n  - action: shell\n    resource: \"*\"\n    effect: deny\n  - action: edit\n    resource: \"*\"\n    effect: deny\n  - action: subagent\n    resource: \"*\"\n    effect: deny\n---\n\nLoad the native skill `{skill}` before answering the user prompt. Apply that skill's practitioner guidance faithfully.\n\nThis ablation is reasoning-only. Do not create, edit, or persist files and do not use shell or other mutation paths. If the skill normally calls for a durable artifact, apply its content and format methodology but return the complete artifact inline in your final response instead. The judge must observe the full requested result on the same output surface as the baseline.\n\nDo not discuss the evaluation harness, grading criteria, or the fact that this is an evaluation. Do not load any other skill or companion methodology.\n"""
 
     @staticmethod
     def _skill_judge_prompt(data: Mapping[str, Any], side: SkillSide) -> str:
@@ -702,14 +705,14 @@ class SkillAblationAdapter:
             identity = data.get("id") if isinstance(data.get("id"), str) else data.get("name")
             if not isinstance(identity, str):
                 return "non-evidence", "native skill identity unavailable"
-            if identity != skill:
-                continue
             if observation.get("outcome") == "missing":
                 return "non-evidence", "native skill invocation has no terminal outcome"
             if observation.get("outcome") == "success":
                 result_value = observation.get("result")
                 if not isinstance(result_value, Mapping) or result_value.get("state") != "available":
                     return "non-evidence", "native skill result unavailable"
+                if identity != skill:
+                    return "contaminated", "a skill other than the tested skill was loaded"
                 loaded = True
         return ("loaded" if loaded else "not-loaded"), "native skill evidence evaluated"
 
@@ -736,8 +739,10 @@ class SkillAblationAdapter:
         if load_state == "non-evidence":
             return (CheckOutcome("skill.native-load", "non-evidence", reason, {"family": "skill"}),)
         if side.name == "baseline":
-            if load_state == "loaded" or data["skill"] in skills_loaded:
-                return (CheckOutcome("skill.baseline-contamination", "non-evidence", "tested skill loaded or projected in baseline", {"family": "skill"}),)
+            if load_state in {"loaded", "contaminated"} or skills_loaded:
+                return (CheckOutcome("skill.baseline-contamination", "non-evidence", "a skill loaded or projected in baseline", {"family": "skill"}),)
+        elif load_state == "contaminated" or set(skills_loaded) - {data["skill"]}:
+            return (CheckOutcome("skill.candidate-contamination", "non-evidence", "a skill other than the tested skill loaded or projected in candidate", {"family": "skill"}),)
         elif load_state == "not-loaded":
             if data["skill"] in skills_loaded:
                 return (CheckOutcome("skill.load-consistency", "non-evidence", "skill-load projection conflicts with complete native evidence", {"family": "skill"}),)
