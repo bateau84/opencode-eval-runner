@@ -424,7 +424,7 @@ OPENCODE_EVAL_RUNNER_OPENCODE_IMAGE=...
 OPENCODE_EVAL_RUNNER_COPILOT_IMAGE=...
 ```
 
-Built-in `eval --input ...` execution is stricter: `OPENCODE_EVAL_RUNNER_OPENCODE_IMAGE` is required and must name a full local image ID or digest-qualified identity. The runner checks its OpenCode version and invocation-adapter labels using local engine metadata only; it does not pull or contact a registry, and each target/judge run uses pull-never. Tags and missing/incompatible local images are rejected. Existing `--profile` image resolution remains unchanged.
+Built-in `eval --input ...` execution is stricter: `OPENCODE_EVAL_RUNNER_OPENCODE_IMAGE` is required and must name a full local image ID or digest-qualified identity. The runner checks its dedicated runtime version (`io.opencode-eval-runner.opencode-version`) and invocation-adapter labels using local engine metadata only; it does not pull or contact a registry, and each target/judge run uses pull-never. Tags and missing/incompatible local images are rejected. Existing `--profile` image resolution remains unchanged. The general OCI version label may identify the release tag instead of the installed CLI. Older images without the dedicated runtime label remain compatible only if their OCI version label exactly matches the pinned OpenCode runtime.
 
 Tags matching `v*` are published with `opencode-` and `copilot-` prefixes.
 
