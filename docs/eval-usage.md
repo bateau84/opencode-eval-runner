@@ -72,9 +72,33 @@ for complete observed boundaries. These counts are distinct boundaries, not a
 deduplicated total. Character counts measure recorded text, not token usage or
 necessarily final answer size. A missing result, unsupported boundary or
 unavailable measurement is represented as null, not zero. An uninvoked judge
-has zero attempts, not a passing semantic decision. Token usage and monetary
-cost remain null until a normalized source contract is established; do not use
+has zero attempts, not a passing semantic decision. Whole-invocation token usage and monetary cost remain null; do not use
 character counts as a substitute.
+
+### Observed OpenCode root-step usage
+
+For OpenCode records with an untruncated, line-terminated retained JSON event
+stream, the export additionally reports `observed_root_step_usage`. This
+projection matches the root-session start and finish event shape of
+[OpenCode v2.2.2](https://github.com/anomalyco/opencode/blob/098aa7fd6e02b03d6fc410f0b052038c7d4c5e81/packages/cli/src/run/noninteractive.ts).
+It matches by session and assistant message, rejects duplicate part identities,
+unmatched starts/finishes or incompatible fields, and sums only the matched
+emitted steps. It also supplies a reason if that measurement is unavailable.
+
+The [upstream normalization](https://github.com/anomalyco/opencode/blob/098aa7fd6e02b03d6fc410f0b052038c7d4c5e81/packages/core/src/session/usage.ts)
+separates non-cached input, visible output, reasoning, cache reads and cache
+writes. It can substitute zero when provider usage is absent. Its USD cost can
+be endpoint-reported or calculated from the model catalog; the step does not
+identify which. Consequently these are **OpenCode-reported values**, not proof
+of actual provider token counts, invoice cost, or complete invocation/child
+session usage. Do not substitute them for the null whole-invocation fields.
+They can be useful for paired root-session observations when coverage and
+configuration match. No pricing lookup or model call is made. Copilot,
+truncated, redacted/incompatible and historical records lacking this event
+shape remain unavailable.
+
+The new field is additive to the metrics v1 projection. It reads existing
+retained artifacts and introduces no container/image change.
 
 This export is an observation view, not a new rubric, comparison grade, or
 proof of equivalent treatment controls. Existing JSON/YAML/Markdown/HTML

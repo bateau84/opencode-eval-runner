@@ -8,6 +8,7 @@ from typing import Any
 
 from runner.eval_artifacts import RunArtifactStore, canonical_json_bytes
 from runner.eval_output import EvalOutputError, write_output_bytes
+from runner.eval_step_usage import observed_root_step_usage
 from runner.eval_types import ArtifactIdentity
 
 METRICS_SCHEMA = "opencode-eval-runner/eval-metrics/v1"
@@ -54,8 +55,9 @@ def _attempt_metrics(attempt: dict[str, Any]) -> dict[str, Any]:
             "native": _boundary_metrics(result, "native"),
             "code_mode_execution": _boundary_metrics(result, "code_mode_execution"),
         },
-        # No normalized token/billing contract exists in invoke/v1 yet.
-        # Never infer usage from output length or truncated stdout.
+        # Root-step observations cannot establish whole-invocation token totals
+        # or billed cost; retain those fields as unavailable.
+        "observed_root_step_usage": observed_root_step_usage(result),
         "token_usage": None,
         "monetary_cost": None,
     }
