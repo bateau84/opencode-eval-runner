@@ -57,6 +57,7 @@ USER 1000:1000
 FROM runtime-base AS opencode
 ARG OPENCODE_VERSION
 LABEL org.opencontainers.image.version="${OPENCODE_VERSION}" \
+      io.opencode-eval-runner.opencode-version="${OPENCODE_VERSION}" \
       io.opencode-eval-runner.invoke-adapter="opencode-eval-runner/opencode-invoke/v1"
 COPY --from=opencode-builder /opencode /usr/local/bin/opencode
 RUN opencode --version
