@@ -65,6 +65,7 @@ def add_eval_parser(subparsers: Any) -> argparse.ArgumentParser:
     mode = run.add_mutually_exclusive_group(required=True)
     mode.add_argument("--profile", metavar="MODULE:ATTRIBUTE", help="Initialized EvalProfile export to load.")
     mode.add_argument("--input", action="append", metavar="PATH", help="JSON input file for a built-in evaluation family; repeat for combined skill runs.")
+    mode.add_argument("--metrics-run", metavar="RUN_DIRECTORY", help="Export measurements from verified planned artifacts without invoking a model.")
     mode.add_argument("--render-run", metavar="RUN_DIRECTORY", help="Render a completed verified run without invoking a model.")
     run.add_argument("--family", choices=("agent-runtime", "skill"), help="Input contract family for --input.")
     run.add_argument("--skill", action="append", metavar="NAME", help="Skill identity; repeat once per input for combined skill runs.")
@@ -634,7 +635,8 @@ def run_eval(
     catalog_context = None
     try:
         _validate_cli_values(args)
-        if getattr(args, "render_run", None) is not None:
+        metrics_run = getattr(args, "metrics_run", None)
+        if getattr(args, "render_run", None) is not None or metrics_run is not None:
             prohibited = (
                 args.profile is not None or args.input is not None or args.family is not None
                 or args.skill or args.ablation or args.list or args.all or bool(args.cases)
@@ -644,10 +646,17 @@ def run_eval(
                 or args.engine is not None or args.network is not None or args.artifact_dir is not None
                 or args.timeout_seconds is not None or args.container_timeout is not None
                 or args.transport_retries != 0 or args.iterations != 1 or args.parallel != 1
-                or args.runtime_parallel != 1
+                or args.runtime_parallel != 1 or (metrics_run is not None and args.models_catalog is not None)
             )
             if prohibited:
-                raise EvalCommandError("--render-run cannot be combined with input, selection, invocation, profile, or artifact options")
+                raise EvalCommandError(f"{'--metrics-run' if metrics_run is not None else '--render-run'} cannot be combined with input, selection, invocation, profile, or artifact options")
+            if metrics_run is not None:
+                if args.format not in {None, "json"}:
+                    raise EvalCommandError("--metrics-run supports JSON only")
+                from runner.eval_metrics import write_metrics
+
+                write_metrics(metrics_run, args.output, stdout)
+                return EVAL_EXIT_PASS
             model = load_verified_output(args.render_run)
             write_output(model, args.format or "json", args.output, stdout, run_directory=args.render_run)
             return EVAL_EXIT_PASS
