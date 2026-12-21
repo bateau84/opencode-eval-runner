@@ -9,7 +9,8 @@ from urllib.parse import urlsplit
 
 SUPPORTED_OPENCODE_VERSION = "2.2.2"
 SUPPORTED_INVOKE_ADAPTER_ID = "opencode-eval-runner/opencode-invoke/v1"
-IMAGE_VERSION_LABEL = "org.opencontainers.image.version"
+IMAGE_VERSION_LABEL = "io.opencode-eval-runner.opencode-version"
+LEGACY_IMAGE_VERSION_LABEL = "org.opencontainers.image.version"
 IMAGE_ADAPTER_LABEL = "io.opencode-eval-runner.invoke-adapter"
 
 _IMAGE_ID = re.compile(r"^(?:sha256:)?([0-9a-f]{64})$")
@@ -115,8 +116,13 @@ def verify_local_opencode_image(
     labels = config.get("Labels") if isinstance(config, Mapping) else None
     if not isinstance(labels, Mapping):
         raise ImageSelectionError("built-in eval image is missing runner compatibility metadata")
+    # Registry metadata actions legitimately set the generic OCI version to
+    # a release/tag name. Use the dedicated runtime label when present. Older
+    # locally built images retain the precise runtime version in the OCI label;
+    # an incorrect dedicated label must never fall back to the legacy one.
+    runtime_version = labels.get(IMAGE_VERSION_LABEL, labels.get(LEGACY_IMAGE_VERSION_LABEL))
     if (
-        labels.get(IMAGE_VERSION_LABEL) != SUPPORTED_OPENCODE_VERSION
+        runtime_version != SUPPORTED_OPENCODE_VERSION
         or labels.get(IMAGE_ADAPTER_LABEL) != SUPPORTED_INVOKE_ADAPTER_ID
     ):
         raise ImageSelectionError("built-in eval image is incompatible with this runner release")
