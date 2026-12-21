@@ -128,7 +128,7 @@ jobs:
 
       - name: Build stock OpenCode 2.2.2 image
         if: steps.changes.outputs.runtime == 'true'
-        run: docker build -f Containerfile --target opencode -t opencode-eval-runner:opencode-test .
+        run: docker build -f Containerfile --target opencode --label org.opencontainers.image.version=opencode-edge -t opencode-eval-runner:opencode-test .
 
       - name: Verify pinned OpenCode runtime
         if: steps.changes.outputs.runtime == 'true'
@@ -137,6 +137,13 @@ jobs:
           printf 'OpenCode version: %s\n' "$version"
           test "${version#opencode v}" = "2.2.2"
           docker run --rm --entrypoint opencode opencode-eval-runner:opencode-test run --help             | grep -F -- 'provider/model#variant'
+
+      - name: Verify published-image compatibility metadata
+        if: steps.changes.outputs.runtime == 'true'
+        run: |
+          id="$(docker image inspect --format '{{.Id}}' opencode-eval-runner:opencode-test)"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$id")" = "opencode-edge"
+          python3 -B -c 'import os, sys; from runner.oci_image import verify_local_opencode_image; verify_local_opencode_image("docker", sys.argv[1], os.environ)' "$id"
 
       - name: Run provider-free native observer probe
         if: steps.changes.outputs.runtime == 'true'
