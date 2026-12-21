@@ -70,6 +70,8 @@ def add_eval_parser(subparsers: Any) -> argparse.ArgumentParser:
     run.add_argument("--family", choices=("agent-runtime", "skill"), help="Input contract family for --input.")
     run.add_argument("--skill", action="append", metavar="NAME", help="Skill identity; repeat once per input for combined skill runs.")
     run.add_argument("--ablation", action="store_true", help="Run the skill baseline/candidate paired lifecycle.")
+    run.add_argument("--matrix", action="store_true", help="Run controlled four-treatment blocks with an opted-in external profile.")
+    run.add_argument("--matrix-plan", action="store_true", help="List the selected matrix blocks and nominal target calls without preparing or invoking them.")
     run.add_argument(
         "--list",
         action="store_true",
@@ -619,6 +621,115 @@ def _summary_from_store(
     }
 
 
+def _run_matrix_cli(
+    *, profile: EvalProfile, args: argparse.Namespace, cases: Sequence[Any],
+    selectors: Sequence[str], profile_reference: str, stdout: TextIO,
+    stderr: TextIO, invoker: InvokeAdapter, sleep: SleepFn,
+) -> int:
+    """Explicit profile extension: plan blocks before spend and retain each cell."""
+    import json
+
+    from runner.eval_matrix import (
+        METADATA_KEY, SCHEMA, MatrixCell, execute_matrix_block, plan_matrix_blocks,
+    )
+
+    prepare = getattr(profile, "prepare_matrix", None)
+    if not callable(prepare):
+        raise EvalCommandError("matrix profile must implement prepare_matrix(case, iteration, order)")
+    if args.parallel != 1 or args.runtime_parallel != 1:
+        raise EvalCommandError("matrix v1 executes sequentially; parallel controls must be 1")
+    if args.all == bool(selectors):
+        raise EvalCommandError("matrix requires exactly one of --all or --cases")
+    blocks = plan_matrix_blocks(
+        cases, selectors=selectors, select_all=args.all, iterations=args.iterations,
+    )
+    if not blocks:
+        raise EvalCommandError("selection matched no matrix cases")
+    block_records = [block.record() for block in blocks]
+    matrix_manifest = {METADATA_KEY: {"schema": SCHEMA, "blocks": block_records}}
+    if args.matrix_plan:
+        if args.artifact_dir is not None:
+            raise EvalCommandError("--matrix-plan does not write run artifacts")
+        print(json.dumps({
+            "schema": SCHEMA, "blocks": block_records,
+            "nominal_target_calls": 4 * len(blocks),
+            "maximum_target_attempts": 4 * len(blocks) * (args.transport_retries + 1),
+            "maximum_judge_attempts": 4 * len(blocks) * (args.transport_retries + 1),
+        }, indent=2), file=stdout)
+        return EVAL_EXIT_PASS
+    if args.target_model is None:
+        raise EvalCommandError("matrix live execution requires explicit --target-model")
+    if args.target_transport not in {None, "opencode"}:
+        raise EvalCommandError("matrix v1 requires OpenCode target transport")
+    run_id = uuid.uuid4().hex
+    jobs = tuple(job for block in blocks for job in block.jobs())
+    plan = RunPlan(
+        run_id, jobs, int(any(job.case.lane == "standard" for job in jobs)),
+        int(any(job.case.lane == "runtime" for job in jobs)),
+    )
+    directory = Path(args.artifact_dir) if args.artifact_dir else Path(".opencode-evals") / run_id
+    store = claim_run_artifact_directory(directory, run_id)
+    created_at = _utc_now()
+    statuses: dict[tuple[str, int], str] = {}
+    retry = TransientProviderRetryPolicy() if args.transport_retries else None
+
+    def write_manifest(summary=None):
+        store.write_run_manifest(_run_manifest(
+            plan=plan, store=store, created_at=created_at,
+            profile_reference=profile_reference, selectors=selectors,
+            select_all=args.all, iterations=args.iterations, statuses=statuses,
+            summary=summary, project_metadata=matrix_manifest,
+        ))
+
+    def persist(job, artifact):
+        _persist_lane(jobs=(job,), artifacts={_job_key(job): artifact}, store=store,
+                      stdout=stdout, statuses=statuses)
+
+    write_manifest()
+    for block in blocks:
+        try:
+            with prepare(block.case, block.iteration, block.order) as prepared:
+                if not isinstance(prepared, Mapping) or not all(isinstance(cell, MatrixCell) for cell in prepared.values()):
+                    raise EvalCommandError("matrix preparation must return a treatment-to-MatrixCell mapping")
+                cells = {
+                    name: replace(cell, target_spec=apply_invocation_overrides(cell.target_spec, args, "target"))
+                    for name, cell in prepared.items()
+                }
+                execute_matrix_block(
+                    block, cells, run_id=run_id, profile=_ProfileWithJudgeOverrides(profile, args),
+                    persist=persist, retry_policy=retry, max_attempts=args.transport_retries + 1,
+                    invoker=invoker, sleep=sleep,
+                )
+        except Exception as exc:
+            # Completed cells are already durable. Mark the first unresolved
+            # job as error; never fabricate outcomes for the remaining cells.
+            unresolved = [job for job in block.jobs() if _job_key(job) not in statuses]
+            if unresolved:
+                statuses[_job_key(unresolved[0])] = "error"
+            else:
+                # Teardown failure is still an orchestration error; retain the
+                # actual cell classifications and report failure separately.
+                print(f"matrix block cleanup failed ({type(exc).__name__})", file=stderr)
+                summary = _summary_from_store(plan, store, statuses)
+                summary.update(status="error", orchestration_error="matrix_block_cleanup_failed")
+                for job in jobs:
+                    statuses.setdefault(_job_key(job), "not-run")
+                write_manifest(summary)
+                return EVAL_EXIT_ERROR
+            print(f"matrix block failed ({type(exc).__name__}); see retained artifacts", file=stderr)
+            break
+    summary = _summary_from_store(plan, store, statuses)
+    for job in jobs:
+        statuses.setdefault(_job_key(job), "not-run")
+    write_manifest(summary)
+    print(f"Matrix run {run_id}: {summary['pass']} pass, {summary['fail']} fail, "
+          f"{summary['non-evidence']} non-evidence, {summary['errors']} errors, "
+          f"{summary['not_run']} not-run. Artifacts: {store.root}", file=stdout)
+    if summary["errors"] or summary["not_run"]:
+        return EVAL_EXIT_ERROR
+    return EVAL_EXIT_VERDICT if summary["fail"] or summary["non-evidence"] else EVAL_EXIT_PASS
+
+
 def run_eval(
     args: argparse.Namespace,
     *,
@@ -635,6 +746,16 @@ def run_eval(
     catalog_context = None
     try:
         _validate_cli_values(args)
+        matrix = getattr(args, "matrix", False)
+        matrix_plan = getattr(args, "matrix_plan", False)
+        if matrix_plan and not matrix:
+            raise EvalCommandError("--matrix-plan requires --matrix")
+        if matrix and (not args.profile or args.input is not None):
+            raise EvalCommandError("--matrix requires an external --profile")
+        if matrix and (getattr(args, "metrics_run", None) or args.render_run):
+            raise EvalCommandError("--matrix cannot be combined with offline reporting")
+        if matrix and args.list and matrix_plan:
+            raise EvalCommandError("--matrix-plan cannot be combined with --list")
         metrics_run = getattr(args, "metrics_run", None)
         if getattr(args, "render_run", None) is not None or metrics_run is not None:
             prohibited = (
@@ -738,6 +859,12 @@ def run_eval(
             )
 
         cases = tuple(profile.discover_cases())
+        if matrix:
+            return _run_matrix_cli(
+                profile=profile, args=args, cases=cases, selectors=selectors,
+                profile_reference=profile_reference, stdout=stdout, stderr=stderr,
+                invoker=invoker, sleep=sleep,
+            )
         run_id = uuid.uuid4().hex
         plan = build_run_plan(
             run_id,

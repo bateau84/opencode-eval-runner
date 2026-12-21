@@ -448,3 +448,63 @@ The public generic eval interface does not add:
 For the one-invocation boundary and transport-specific options, see [Invocation usage and interface reference](invocation-usage.md).
 
 For the architecture and ownership split, see [Generic eval-engine architecture](eval-engine-architecture.md).
+
+## Controlled four-treatment matrix (external profiles)
+
+A matrix compares the same task and explicit target model under four instruction
+conditions: B (neither project role nor project skill), A (role only), S (skill
+only), AS (both). The neutral host/system instructions still exist in B; this
+is not an instruction-free model. Select cases whose common task and rubric are
+meaningful under all four conditions. The runner never infers treatment exposure
+from an agent or skill name.
+
+```bash
+# Plan first: no preparation, invocation or artifact creation.
+opencode-eval-runner eval --profile myproject.eval_profile:PROFILE \
+  --matrix --matrix-plan --cases decision --iterations 4
+
+# Once the profile has implemented real exposure checks:
+opencode-eval-runner eval --profile myproject.eval_profile:PROFILE \
+  --matrix --cases decision --iterations 4 --target-model provider/model \
+  --artifact-dir .opencode-evals/decision-matrix
+opencode-eval-runner eval --metrics-run .opencode-evals/decision-matrix
+```
+
+These are external-profile examples, not new built-in skill or agent-runtime
+input contracts. Extend an otherwise valid generic profile with
+`prepare_matrix(case, iteration, order)`, a context manager yielding a mapping
+from exactly B, A, S, AS to `runner.eval_matrix.MatrixCell`. Each cell contains
+the original prepared context, a target InvocationSpec, EvidenceRequirement,
+MatrixProvenance, and JSON project metadata. Profile callbacks receive the
+original case, not the synthetic artifact ID. The profile owns isolated fresh
+fixtures/configurations, effective instruction loading, shared rubric,
+semantic scoring, and cleanup. It must implement the deterministic
+`matrix-treatment-integrity` check on observed treatment exposure (including
+absence of unintended instructions); declarations, config names or the
+model's self-report alone are not exposure evidence. Missing or failed
+exposure produces non-evidence, not behavioral failure, and skips the judge.
+
+Preflight compares all common target invocation fields and evidence
+requirements, demands distinct existing non-nested workspaces, explicit prepared
+config and catalog paths, and an immutable local OpenCode image. Common fixture,
+policy and rubric SHA-256 declarations must match; A/AS role and S/AS skill
+digests must match. Those declared digests do not prove what the model received.
+The profile must prevent config contamination, shared mutable state, changes to
+controls, and cross-cell artifact leakage. Judge calls must use matching
+invocation controls (apart from response-dependent prompts and materialized
+paths); project-owned judge configuration and rubric must also remain equivalent.
+A judge contract error is non-evidence.
+
+Each case/repetition forms one sequential four-cell block. A rotating order
+balances each position over four repetitions, not randomization. Planning
+reports nominal target calls and upper attempt counts for target and judge,
+including configured retries; it does not estimate billing or model quality.
+Artifacts retain original case, repetition, treatment, order, declared provenance,
+requested invocation identity and task-prompt digest in project metadata.
+Every completed cell is persisted immediately. Orchestration failure stops
+subsequent blocks and preserves completed records; offline metrics refuse an
+incomplete matrix and join each verified cell to its original block identity.
+No averaging, factorial effect estimates or promotion decision are implied by
+a complete run. Those require project-owned rubric and analysis, with eligibility
+and missing evidence handled explicitly. No provider-backed treatment qualification
+is included in this implementation.
