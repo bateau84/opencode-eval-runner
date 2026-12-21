@@ -305,6 +305,23 @@ def _validate_result_v1(
     return cast(dict[str, JsonValue], result), None
 
 
+def _reported_opencode_no_route(result: Mapping[str, object]) -> bool:
+    """Recognize a structured runtime error, not model text or arbitrary logs."""
+    stdout = result.get("stdout")
+    if result.get("transport") != "opencode" or not isinstance(stdout, str):
+        return False
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if (isinstance(event, dict) and event.get("type") == "error"
+                and isinstance(event.get("error"), dict)
+                and event["error"].get("type") == "provider.no-route"):
+            return True
+    return False
+
+
 def _classify_result(
     result: dict[str, JsonValue],
     host_exit_code: int,
@@ -345,6 +362,13 @@ def _classify_result(
             retry_safe=False,
         )
     if exit_code != 0:
+        if _reported_opencode_no_route(result):
+            return _failure(
+                "product",
+                "product_no_route",
+                "OpenCode reported provider.no-route; verify the model selector and provider route",
+                retry_safe=False,
+            )
         return _failure(
             "product",
             "product_error",

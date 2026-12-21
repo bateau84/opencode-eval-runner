@@ -104,9 +104,9 @@ class MatrixTests(unittest.TestCase):
         self.profile = Profile(self.root)
         self.artifacts = self.root / "artifacts"
 
-    def cli(self, *args):
+    def cli(self, *args, invoke_result=invocation_result):
         out, err = io.StringIO(), io.StringIO()
-        invoker = Mock(side_effect=invocation_result)
+        invoker = Mock(side_effect=invoke_result)
         opts = parser().parse_args(["eval", "--profile", "fixture:PROFILE", *args])
         with patch("runner.eval_cli.load_eval_profile", return_value=self.profile):
             code = run_eval(opts, stdout=out, stderr=err, invoker=invoker)
@@ -207,6 +207,50 @@ class MatrixTests(unittest.TestCase):
         self.assertFalse(report["eligible"])
         self.assertEqual({t: report["classifications"][t] for t in ("A", "S", "AS")},
                          {"A": "pass", "S": "pass", "AS": "pass"})
+
+    def test_judge_no_route_is_identified_without_exposing_raw_logs_or_retrying(self):
+        self.profile.judge_spec = lambda case, prepared, target, checks: replace(
+            self.profile.current_cells[prepared].target_spec,
+            prompt="judge " + prepared, agent="judge", skill=None)
+        # The private provider diagnostic must never be echoed to the terminal.
+        raw = {"type": "error", "error": {
+            "type": "provider.no-route", "message": "private-model-diagnostic"}}
+        def failed_judge(spec):
+            status, result = invocation_result(spec)
+            if spec.agent == "judge":
+                result.update(exit_code=1, text="", stdout=json.dumps(raw))
+            return status, result
+        code, stdout, stderr, invoke = self.cli(
+            "--matrix", "--all", "--target-model", "provider/model",
+            "--transport-retries", "1", "--artifact-dir", str(self.artifacts),
+            invoke_result=failed_judge)
+        self.assertEqual(code, 1, stderr)
+        self.assertEqual(invoke.call_count, 8)
+        self.assertEqual(stdout.count("judge: provider.no-route"), 4)
+        self.assertNotIn("private-model-diagnostic", stdout + stderr)
+        manifest = json.loads((self.artifacts / "run.json").read_text())
+        self.assertEqual(manifest["summary"]["non-evidence"], 4)
+        store = RunArtifactStore(self.artifacts, manifest["run_id"])
+        for job in manifest["jobs"]:
+            artifact = store.read_job_artifact(ArtifactIdentity(store.run_id, job["case"], job["iteration"]))
+            self.assertIsNone(artifact["target"]["attempts"][0]["failure"])
+            failure = artifact["judge"]["attempts"][0]["failure"]
+            self.assertEqual(failure["code"], "product_no_route")
+            self.assertFalse(failure["retry_safe"])
+
+    def test_model_text_cannot_masquerade_as_structured_no_route(self):
+        from runner.eval_execute import _classify_result
+        marker = json.dumps({"type": "error", "error": {"type": "provider.no-route"}})
+        for stdout in (marker.replace('"error"', '"text"', 1),
+                       json.dumps({"type": "text", "text": marker}),
+                       "provider.no-route", "{truncated"):
+            result = {"transport": "opencode", "stdout": stdout, "exit_code": 1}
+            self.assertEqual(_classify_result(result, 0).code, "product_error")
+        self.assertEqual(_classify_result(
+            {"transport": "github-copilot-cli", "stdout": marker, "exit_code": 1}, 0).code,
+            "product_error")
+        self.assertIsNone(_classify_result(
+            {"transport": "opencode", "stdout": marker, "exit_code": 0}, 0))
 
     def test_no_judge_spend_when_exposure_invalid(self):
         self.profile.contaminated = "S"

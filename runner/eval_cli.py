@@ -520,6 +520,37 @@ def _list_profile_cases(profile: EvalProfile, stdout: TextIO) -> int:
     return EVAL_EXIT_PASS
 
 
+def _matrix_non_evidence_reason(artifact: Mapping[str, Any]) -> str:
+    """Bounded, phase-specific diagnostics from a verified matrix artifact.
+
+    Never echo provider messages, response text, profile-supplied names or logs.
+    The complete diagnostic remains in the private source artifact.
+    """
+    labels = {
+        "product_no_route": "provider.no-route; verify model selector and provider route",
+        "product_error": "product invocation failed",
+        "product_timeout": "product invocation timed out",
+        "invoke_host_error": "host invocation failed",
+        "invoke_outer_timeout": "container invocation timed out",
+        "invoke_preflight_failed": "invocation preflight failed",
+        "invoke_invalid_result": "invalid invocation result",
+        "evidence_incomplete": "incomplete runtime evidence",
+        "evidence_unsupported": "unsupported runtime evidence",
+        "evidence_invalid": "invalid runtime evidence",
+        "evidence_readiness_check_failed": "runtime evidence check failed",
+    }
+    for phase in ("target", "judge"):
+        attempts = artifact[phase]["attempts"]
+        if attempts and attempts[-1]["failure"] is not None:
+            code = attempts[-1]["failure"]["code"]
+            return f"{phase}: {labels.get(code, 'invocation failed')}"
+    if artifact["judge"].get("contract_failure") is not None:
+        return "judge: evaluation contract failed"
+    if any(check["status"] == "non-evidence" for check in artifact["deterministic_checks"]):
+        return "deterministic evidence check did not establish usable evidence"
+    return "required evaluation evidence unavailable"
+
+
 def _persist_lane(
     *,
     jobs: Sequence[EvalJob],
@@ -550,6 +581,10 @@ def _persist_lane(
             classification = str(verified["classification"])
         statuses[key] = classification
         print(f"{job.label} ... {classification.upper()}", file=stdout)
+        if classification == "non-evidence" and verified.get("schema") == "opencode-eval-runner/eval-artifact/v1":
+            from runner.eval_matrix import METADATA_KEY
+            if METADATA_KEY in verified.get("project_metadata", {}):
+                print(f"  - {_matrix_non_evidence_reason(verified)}; see retained artifact", file=stdout)
 
 
 def _error_report(
