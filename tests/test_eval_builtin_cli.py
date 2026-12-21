@@ -1079,3 +1079,65 @@ def test_skill_comparison_uses_ten_point_threshold_and_trap_regression_precedenc
     assert regression.data["trap_regression"] is True
     assert regression.data["skill_value"] == "regression"
     assert regression.classification == "fail"
+
+
+def test_skill_pair_has_no_baseline_skills_and_only_candidate_skill(tmp_path):
+    from runner.eval_builtin import SkillAblationAdapter
+
+    for skill in ("helper", "unrelated"):
+        source = tmp_path / "skills" / skill
+        source.mkdir(parents=True)
+        (source / "SKILL.md").write_text("Method", encoding="utf-8")
+        (source / "evals").mkdir()
+        (source / "evals" / "evals.json").write_text("[]", encoding="utf-8")
+    case = NormalizedCase("skill:helper:case", ("skill:helper:case",), "standard",
+                          {"skill": "helper"}, {})
+    adapter = SkillAblationAdapter((case,), SimpleNamespace(), tmp_path)
+    with adapter.prepare_pair(case, 1) as (baseline, candidate):
+        assert list((baseline.target_workspace / ".opencode" / "skills").iterdir()) == []
+        candidate_skills = candidate.target_workspace / ".opencode" / "skills"
+        assert [p.name for p in candidate_skills.iterdir()] == ["helper"]
+        assert (candidate_skills / "helper" / "SKILL.md").is_file()
+        assert not (candidate_skills / "helper" / "evals").exists()
+        assert not (baseline.judge_workspace / ".opencode" / "skills").exists()
+        assert not (candidate.judge_workspace / ".opencode" / "skills").exists()
+
+
+@pytest.mark.parametrize("side,observed,projected", [
+    ("baseline", "unrelated", []),
+    ("baseline", None, ["unrelated"]),
+    ("baseline", "helper", ["helper"]),
+    ("candidate", "unrelated", []),
+    ("candidate", "helper", ["helper", "unrelated"]),
+])
+def test_skill_pair_unexpected_exposure_is_non_evidence(side, observed, projected):
+    from runner.eval_builtin import SkillAblationAdapter
+    from runner.eval_evidence import EvidenceReadiness
+    from runner.eval_types import AttemptRecord
+
+    actor = "skill-baseline" if side == "baseline" else "skill-eval"
+    evidence = native_skill_evidence(observed, actor) if observed else empty_complete_evidence()
+    result = runner_result(text="answer", evidence=evidence, agent=actor, skills_loaded=projected)
+    case = NormalizedCase("skill:helper:case", ("skill:helper:case",), "standard",
+                          {"skill": "helper"}, {})
+    adapter = object.__new__(SkillAblationAdapter)
+    attempt = AttemptRecord(1, "test", 0.0, 0, result, None)
+    checks = adapter.deterministic_checks(case, SimpleNamespace(name=side), attempt,
+                                          EvidenceReadiness("ready", (), ("native",)))
+    assert len(checks) == 1
+    assert checks[0].status == "non-evidence"
+    assert checks[0].name == f"skill.{side}-contamination"
+
+
+@pytest.mark.parametrize("path", [".opencode/skills/extra/SKILL.md", "opencode.json", ".agents/skills/extra/SKILL.md"])
+def test_skill_fixture_cannot_override_treatment_configuration(tmp_path, path):
+    from runner.eval_builtin import SkillAblationAdapter
+
+    source = tmp_path / "skills" / "helper"
+    source.mkdir(parents=True)
+    (source / "SKILL.md").write_text("Method", encoding="utf-8")
+    case = NormalizedCase("skill:helper:case", ("skill:helper:case",), "standard",
+                          {"skill": "helper", "fixture_files": [{"path": path, "content": "data"}]}, {})
+    adapter = SkillAblationAdapter((case,), SimpleNamespace(), tmp_path)
+    with pytest.raises(ValueError, match="overlaps evaluation configuration"):
+        adapter.validate_inputs()
