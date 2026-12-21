@@ -1432,7 +1432,19 @@ def write_output(
     *,
     run_directory: str | os.PathLike[str] | None = None,
 ) -> None:
-    payload = serialize_output(model, format)
+    write_output_bytes(
+        serialize_output(model, format), destination, stdout, run_directory=run_directory,
+    )
+
+
+def write_output_bytes(
+    payload: bytes,
+    destination: str | os.PathLike[str] | None,
+    stdout: Any,
+    *,
+    run_directory: str | os.PathLike[str] | None = None,
+) -> None:
+    """Reuse atomic output and durable-source protection for offline projections."""
     if destination is None:
         try:
             stdout.write(payload.decode("utf-8"))

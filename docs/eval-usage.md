@@ -45,6 +45,43 @@ In profile mode, <code>eval</code> is generic orchestration over one or more <co
 
 The shared orchestration layer owns common selection, iterations, scheduling, attempts, evidence readiness, durable artifacts, summaries, and process exit status. Profile mode retains project-owned target/judge semantics; built-in family adapters own the accepted family-specific evaluation semantics.
 
+## Offline metrics export
+
+```sh
+bin/opencode-eval-runner eval --metrics-run .opencode-evals/RUN_ID \
+  --output measurements.json
+```
+
+This is a provider-free JSON-only projection of the generic single and paired
+durable artifacts, including external profiles that use the run manifest and
+paired store. It does not require a model, image, profile import or credentials.
+It works with fully recorded runs containing failed or non-evidence decisions
+as well as passing runs. Every planned artifact is re-read through the existing
+integrity and identity checks; a running run, duplicate identity, missing,
+corrupt, mismatched or unresolved planned record aborts export. It does not
+interpret arbitrary project summary or rubric metadata. No source records are
+rewritten; use an output path outside the durable run directory or stdout.
+
+The versioned `opencode-eval-runner/eval-metrics/v1` JSON records the run,
+canonical manifest digest, case/iteration, single or paired side, pair execution
+order and evidence IDs. Per target/judge phase it retains actual attempts,
+retries, failed attempts and summed attempt duration (not wall-clock elapsed
+time). Per attempt it retains reported identity, recorded output character
+count, failure code/plane and native and code-mode execution start counts only
+for complete observed boundaries. These counts are distinct boundaries, not a
+deduplicated total. Character counts measure recorded text, not token usage or
+necessarily final answer size. A missing result, unsupported boundary or
+unavailable measurement is represented as null, not zero. An uninvoked judge
+has zero attempts, not a passing semantic decision. Token usage and monetary
+cost remain null until a normalized source contract is established; do not use
+character counts as a substitute.
+
+This export is an observation view, not a new rubric, comparison grade, or
+proof of equivalent treatment controls. Existing JSON/YAML/Markdown/HTML
+outputs and artifact schemas are unchanged. The project retains responsibility
+for interpreting the checks, actual skill exposure, revisions, quality metrics,
+and controlled experiment comparisons.
+
 ## Existing profile mode
 
 The existing `--profile` interface remains available, separately from the built-in modes. It preserves the profile's external case semantics and its existing transport flexibility; built-in OpenCode-only restrictions do not apply to it. New built-in-only controls (`--input`, `--family`, `--skill`, `--ablation`, `--format`, `--output`, `--render-run`) cannot be combined with profile mode.
