@@ -458,13 +458,13 @@ For the one-invocation boundary and transport-specific options, see [Invocation 
 
 For the architecture and ownership split, see [Generic eval-engine architecture](eval-engine-architecture.md).
 
-## Controlled four-treatment matrix (external profiles)
+## Controlled role and skill matrix (external profiles)
 
 A matrix compares the same task and explicit target model under four instruction
 conditions: B (neither project role nor project skill), A (role only), S (skill
 only), AS (both). The neutral host/system instructions still exist in B; this
 is not an instruction-free model. Select cases whose common task and rubric are
-meaningful under all four conditions. The runner never infers treatment exposure
+meaningful under all selected conditions. The runner never infers treatment exposure
 from an agent or skill name.
 
 ```bash
@@ -482,7 +482,8 @@ opencode-eval-runner eval --metrics-run .opencode-evals/decision-matrix
 These are external-profile examples, not new built-in skill or agent-runtime
 input contracts. Extend an otherwise valid generic profile with
 `prepare_matrix(case, iteration, order)`, a context manager yielding a mapping
-from exactly B, A, S, AS to `runner.eval_matrix.MatrixCell`. Each cell contains
+from exactly the treatments in `order` to `runner.eval_matrix.MatrixCell`.
+The default order contains B, A, S, AS. Each cell contains
 the original prepared context, a target InvocationSpec, EvidenceRequirement,
 MatrixProvenance, and JSON project metadata. Profile callbacks receive the
 original case, not the synthetic artifact ID. The profile owns isolated fresh
@@ -504,8 +505,8 @@ invocation controls (apart from response-dependent prompts and materialized
 paths); project-owned judge configuration and rubric must also remain equivalent.
 A judge contract error is non-evidence.
 
-Each case/repetition forms one sequential four-cell block. A rotating order
-balances each position over four repetitions, not randomization. Planning
+Each case/repetition forms one sequential block. A rotating order
+balances each position over four repetitions in v1 or eight in v2, not randomization. Planning
 reports nominal target calls and upper attempt counts for target and judge,
 including configured retries; it does not estimate billing or model quality.
 Artifacts retain original case, repetition, treatment, order, declared provenance,
@@ -518,12 +519,30 @@ measurement export provides descriptive matched-block contrasts, not pooled
 estimates, significance claims or automated decisions. No provider-backed treatment qualification
 is included in this implementation.
 
+### Optional third factor
+
+Add `--matrix-three-factor` to the plan or live matrix command for an explicit
+eight-treatment block: B, A, S, AS, T, AT, ST, AST. T is a second, independently
+controlled method (for example a communication skill). This is a bounded
+three-factor comparison, not arbitrary skill-set enumeration. The profile
+must implement all eight cells and declare `MatrixProvenance.supplemental_sha256`
+only when T is present. The exact role, primary skill and supplemental content
+digests must agree across all cells including the relevant factor; forbidden
+factors must have null digests. Common invocation controls and exposure checks
+remain required. Existing four-cell profiles and artifacts retain v1; the
+eight-cell plan and cell metadata use `opencode-eval-runner/eval-matrix/v2`.
+One repetition requires eight target and at most eight judge calls without
+retries. The CLI cannot add T implicitly or treat native discovery as exposure.
+
 ### Offline matched-block contrasts
 
 The existing `eval --metrics-run RUN_DIR` JSON export includes
 `matrix_contrasts` for complete matrix runs. Each original case/repetition
 contains four values and A−B, S−B, AS−B, AS−A, AS−S and AS−A−S+B for
-each numeric measure. No contrast is made when any cell is non-evidence,
+each numeric measure in v1. The v2 contrast schema contains all eight values,
+the same base contrasts, conditional effects of T (T−B, AT−A, ST−S, AST−AS),
+conditional role and skill effects, pair interactions with T and the three-way
+interaction AST−AS−AT−ST+A+S+T−B. No contrast is made when any cell is non-evidence,
 when a measure is unavailable, or when units differ. The observed values
 remain available for diagnostics. No averaging across cases, repetitions,
 or scenario families is done by the runner. A difference is descriptive,

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from runner.eval_artifacts import RunArtifactStore, canonical_json_bytes
-from runner.eval_matrix import METADATA_KEY, SCHEMA as MATRIX_SCHEMA, TREATMENTS, matrix_cell_id
+from runner.eval_matrix import METADATA_KEY, SCHEMA as MATRIX_SCHEMA, THREE_FACTOR_SCHEMA, matrix_cell_id, treatments_for_schema
 from runner.eval_matrix_metrics import matrix_contrasts, project_measures
 from runner.eval_output import EvalOutputError, write_output_bytes
 from runner.eval_step_usage import observed_root_step_usage
@@ -106,24 +106,26 @@ def _matrix_index(manifest: dict[str, Any]) -> dict[tuple[str, int], dict[str, A
         return None
     _require(manifest["summary"].get("status") in {"pass", "verdict"},
              "matrix run did not complete")
-    _require(isinstance(plan, dict) and plan.get("schema") == MATRIX_SCHEMA
+    _require(isinstance(plan, dict) and plan.get("schema") in (MATRIX_SCHEMA, THREE_FACTOR_SCHEMA)
              and isinstance(plan.get("blocks"), list) and bool(plan["blocks"]),
              "invalid matrix plan")
+    schema = plan["schema"]
+    treatments = treatments_for_schema(schema)
     index = {}
     for block in plan["blocks"]:
         _require(isinstance(block, dict), "invalid matrix block")
         case, iteration, order, cells = (block.get(k) for k in ("case", "iteration", "order", "cells"))
         _require(isinstance(case, str) and bool(case) and type(iteration) is int and iteration >= 1,
                  "invalid matrix block identity")
-        _require(isinstance(order, list) and len(order) == 4 and all(isinstance(t, str) for t in order)
-                 and set(order) == set(TREATMENTS) and isinstance(cells, dict)
-                 and set(cells) == set(TREATMENTS), "invalid matrix treatment order")
+        _require(isinstance(order, list) and len(order) == len(treatments) and all(isinstance(t, str) for t in order)
+                 and set(order) == set(treatments) and isinstance(cells, dict)
+                 and set(cells) == set(treatments), "invalid matrix treatment order")
         for treatment in order:
             cell = cells[treatment]
             _require(cell == matrix_cell_id(case, treatment), "invalid matrix cell identity")
             key = (cell, iteration)
             _require(key not in index, "duplicate matrix cell")
-            index[key] = {"schema": MATRIX_SCHEMA, "case": case, "iteration": iteration,
+            index[key] = {"schema": schema, "case": case, "iteration": iteration,
                           "treatment": treatment, "order": order}
     return index
 

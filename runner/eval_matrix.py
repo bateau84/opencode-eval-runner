@@ -1,4 +1,4 @@
-"""Controlled, sequential four-treatment blocks over the existing eval lifecycle.
+"""Controlled, sequential two- or three-factor blocks over the eval lifecycle.
 
 Project-owned profiles retain responsibility for actual treatment exposure,
 fixture preparation and assessment. Equality of declared digests is a
@@ -24,10 +24,13 @@ from runner.oci_image import validate_immutable_image_identity
 from runner.eval_types import CheckOutcome, EvalJob, InvocationSpec, NormalizedCase, RetryPolicy
 
 TREATMENTS = ("B", "A", "S", "AS")
+THREE_FACTOR_TREATMENTS = (*TREATMENTS, "T", "AT", "ST", "AST")
 # Balanced consecutive block orders. Each treatment occupies each position once
 # over four repetitions. No reliance on the random module's implementation.
 _ORDER = ("B", "A", "AS", "S")
+_THREE_FACTOR_ORDER = ("B", "A", "AS", "S", "ST", "AST", "AT", "T")
 SCHEMA = "opencode-eval-runner/eval-matrix/v1"
+THREE_FACTOR_SCHEMA = "opencode-eval-runner/eval-matrix/v2"
 METADATA_KEY = "runner_eval_matrix"
 TREATMENT_CHECK = "matrix-treatment-integrity"
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
@@ -43,6 +46,7 @@ class MatrixProvenance:
     rubric_sha256: str
     role_sha256: str | None
     skills_sha256: str | None
+    supplemental_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -62,8 +66,16 @@ class MatrixBlock:
     iteration: int
     order: tuple[str, ...]
 
+    @property
+    def schema(self) -> str:
+        for schema in (SCHEMA, THREE_FACTOR_SCHEMA):
+            expected = treatments_for_schema(schema)
+            if len(self.order) == len(expected) and set(self.order) == set(expected):
+                return schema
+        raise ValueError("matrix block has an unsupported treatment order")
+
     def cell_id(self, treatment: str) -> str:
-        if treatment not in TREATMENTS:
+        if treatment not in self.order:
             raise ValueError("unknown matrix treatment")
         # Keep cell identity bounded even for long arbitrary project case IDs.
         return matrix_cell_id(self.case.id, treatment)
@@ -86,6 +98,14 @@ class MatrixBlock:
         }
 
 
+def treatments_for_schema(schema: str) -> tuple[str, ...]:
+    if schema == SCHEMA:
+        return TREATMENTS
+    if schema == THREE_FACTOR_SCHEMA:
+        return THREE_FACTOR_TREATMENTS
+    raise ValueError("unknown matrix schema")
+
+
 def matrix_cell_id(case_id: str, treatment: str) -> str:
     digest = hashlib.sha256(canonical_json_bytes([case_id, treatment])).hexdigest()
     return f"matrix-{treatment}-{digest}"
@@ -93,28 +113,32 @@ def matrix_cell_id(case_id: str, treatment: str) -> str:
 
 def plan_matrix_blocks(
     cases: Sequence[NormalizedCase], *, selectors: Sequence[str] = (),
-    select_all: bool = False, iterations: int = 1,
+    select_all: bool = False, iterations: int = 1, three_factor: bool = False,
 ) -> tuple[MatrixBlock, ...]:
     count = validate_iterations(iterations)
     selected = select_cases(cases, selectors=selectors, select_all=select_all)
     blocks = []
+    base_order = _THREE_FACTOR_ORDER if three_factor else _ORDER
     for index, case in enumerate(selected):
         for iteration in range(1, count + 1):
-            offset = (index + iteration - 1) % len(_ORDER)
-            order = _ORDER[offset:] + _ORDER[:offset]
+            offset = (index + iteration - 1) % len(base_order)
+            order = base_order[offset:] + base_order[:offset]
             blocks.append(MatrixBlock(case, iteration, order))
     return tuple(blocks)
 
 
 def validate_matrix_cells(block: MatrixBlock, cells: Mapping[str, MatrixCell]) -> None:
     """Fail before any target invocation when declared controls disagree."""
-    if set(cells) != set(TREATMENTS) or len(block.order) != 4 or set(block.order) != set(TREATMENTS):
-        raise ValueError("matrix block must contain B, A, S, AS exactly once")
+    treatments = treatments_for_schema(block.schema)
+    if set(cells) != set(treatments):
+        raise ValueError("matrix block must contain each planned treatment exactly once")
     if any(not isinstance(cell, MatrixCell) for cell in cells.values()):
         raise ValueError("matrix preparation must supply MatrixCell inputs")
     common = cells["B"]
     workspaces: list[Path] = []
-    for treatment in TREATMENTS:
+    factors = (("role_sha256", "A"), ("skills_sha256", "S"), ("supplemental_sha256", "T"))
+    factor_digests: dict[str, str] = {}
+    for treatment in treatments:
         cell = cells[treatment]
         spec = cell.target_spec
         prov = cell.provenance
@@ -131,14 +155,13 @@ def validate_matrix_cells(block: MatrixBlock, cells: Mapping[str, MatrixCell]) -
                 raise ValueError(f"matrix requires a valid {field}")
             if value != getattr(common.provenance, field):
                 raise ValueError(f"matrix common {field} differs between treatments")
-        for field, present in (
-            ("role_sha256", treatment in ("A", "AS")),
-            ("skills_sha256", treatment in ("S", "AS")),
-        ):
+        for field, factor in factors:
             value = getattr(prov, field)
-            if present:
+            if factor in treatment:
                 if type(value) is not str or _DIGEST.fullmatch(value) is None:
                     raise ValueError(f"matrix {treatment} requires a valid {field}")
+                if factor_digests.setdefault(field, value) != value:
+                    raise ValueError(f"matrix {field} bytes differ between treatments")
             elif value is not None:
                 raise ValueError(f"matrix {treatment} must omit {field}")
         if spec.transport != "opencode" or not isinstance(spec.model, str) or not spec.model.strip():
@@ -164,17 +187,17 @@ def validate_matrix_cells(block: MatrixBlock, cells: Mapping[str, MatrixCell]) -
         ):
             raise ValueError("matrix workspaces must be distinct, non-nested directories")
         workspaces.append(workspace)
-    if cells["A"].provenance.role_sha256 != cells["AS"].provenance.role_sha256:
-        raise ValueError("matrix A and AS role bytes differ")
-    if cells["S"].provenance.skills_sha256 != cells["AS"].provenance.skills_sha256:
-        raise ValueError("matrix S and AS skill bytes differ")
 
 
 def matrix_metadata(block: MatrixBlock, treatment: str, cell: MatrixCell) -> dict[str, Any]:
+    provenance = asdict(cell.provenance)
+    if block.schema == SCHEMA:
+        # Preserve the v1 artifact representation.
+        provenance.pop("supplemental_sha256")
     return {
-        "schema": SCHEMA, "case": block.case.id, "iteration": block.iteration,
+        "schema": block.schema, "case": block.case.id, "iteration": block.iteration,
         "treatment": treatment, "order": list(block.order),
-        "declared_provenance": asdict(cell.provenance),
+        "declared_provenance": provenance,
         "task_prompt_sha256": hashlib.sha256(cell.target_spec.prompt.encode("utf-8")).hexdigest(),
         "invocation": {
             "transport": cell.target_spec.transport, "model": cell.target_spec.model,
