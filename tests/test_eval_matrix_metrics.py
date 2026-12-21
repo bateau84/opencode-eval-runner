@@ -1,6 +1,6 @@
 """Provider-free contrasts on matched blocks; no pooling or missing-as-zero."""
 import unittest
-from runner.eval_matrix import TREATMENTS
+from runner.eval_matrix import TREATMENTS, THREE_FACTOR_TREATMENTS, THREE_FACTOR_SCHEMA
 from runner.eval_matrix_metrics import matrix_contrasts, project_measures
 
 
@@ -32,6 +32,21 @@ class MatrixMetricTests(unittest.TestCase):
         self.assertIsNone(metrics["target.observed_root_cache_read_tokens"]["contrasts"])
         self.assertEqual(metrics["target.observed_root_cache_read_tokens"]["unavailable_reason"],
                          "missing_measurement")
+
+    def test_three_factor_conditional_effects_and_interaction(self):
+        values = dict(zip(THREE_FACTOR_TREATMENTS, (1, 2, 3, 4, 5, 6, 7, 10)))
+        rows = [row(t, v) for t, v in values.items()]
+        for r in rows:
+            r["matrix"].update(schema=THREE_FACTOR_SCHEMA, order=list(THREE_FACTOR_TREATMENTS))
+        report = matrix_contrasts(rows)
+        self.assertEqual(report["schema"], "opencode-eval-runner/matrix-contrasts/v2")
+        m = report["blocks"][0]["metrics"]["project.judgment"]
+        self.assertEqual(m["values"], values)
+        self.assertEqual(m["contrasts"]["supplemental_with_agent_and_skill"], 6)
+        self.assertEqual(m["contrasts"]["supplemental_without_agent_or_skill"], 4)
+        self.assertEqual(m["contrasts"]["three_factor_interaction"], 2)
+        rows[-1]["sides"][0]["classification"] = "non-evidence"
+        self.assertIsNone(matrix_contrasts(rows)["blocks"][0]["metrics"]["project.judgment"]["contrasts"])
 
     def test_non_evidence_retains_values_but_suppresses_contrasts(self):
         rows = [row(t, 1, classification="non-evidence" if t == "A" else "pass")

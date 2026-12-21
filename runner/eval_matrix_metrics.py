@@ -6,7 +6,7 @@ import re
 from collections import defaultdict
 from typing import Any
 
-from runner.eval_matrix import TREATMENTS
+from runner.eval_matrix import TREATMENTS, THREE_FACTOR_TREATMENTS, THREE_FACTOR_SCHEMA, SCHEMA as MATRIX_SCHEMA, treatments_for_schema
 from runner.eval_step_usage import TOKEN_NAMES
 
 SCHEMA = "opencode-eval-runner/matrix-contrasts/v1"
@@ -79,6 +79,23 @@ def _contrast(values):
     deltas = {"agent_without_skill": a - b, "skill_without_agent": s - b,
               "combined": both - b, "skill_with_agent": both - a, "agent_with_skill": both - s,
               "interaction": both - a - s + b}
+    if set(values) == set(THREE_FACTOR_TREATMENTS):
+        t, at, st, ast = (values[name] for name in ("T", "AT", "ST", "AST"))
+        deltas.update({
+            "all_factors": ast - b,
+            "supplemental_without_agent_or_skill": t - b,
+            "supplemental_with_agent": at - a,
+            "supplemental_with_skill": st - s,
+            "supplemental_with_agent_and_skill": ast - both,
+            "agent_with_supplemental": at - t,
+            "agent_with_skill_and_supplemental": ast - st,
+            "skill_with_supplemental": st - t,
+            "skill_with_agent_and_supplemental": ast - at,
+            "agent_skill_interaction_with_supplemental": ast - at - st + t,
+            "agent_supplemental_interaction_without_skill": at - a - t + b,
+            "skill_supplemental_interaction_without_agent": st - s - t + b,
+            "three_factor_interaction": ast - both - at - st + a + s + t - b,
+        })
     return deltas if all(_number(v) for v in deltas.values()) else None
 
 
@@ -88,13 +105,19 @@ def matrix_contrasts(rows):
         identity = row["matrix"]
         groups[(identity["case"], identity["iteration"])][identity["treatment"]] = row
     blocks = []
+    schemas = set()
     for (case, iteration), cells in groups.items():
-        measures = {treatment: _cell_measures(cells[treatment]) for treatment in TREATMENTS}
-        classifications = {t: cells[t]["sides"][0]["classification"] for t in TREATMENTS}
+        schema = cells["B"]["matrix"].get("schema", MATRIX_SCHEMA)
+        schemas.add(schema)
+        treatments = treatments_for_schema(schema)
+        if set(cells) != set(treatments):
+            raise ValueError("incomplete matrix contrast block")
+        measures = {treatment: _cell_measures(cells[treatment]) for treatment in treatments}
+        classifications = {t: cells[t]["sides"][0]["classification"] for t in treatments}
         eligible = all(value in {"pass", "fail"} for value in classifications.values())
         block_metrics = {}
         for name in sorted(set().union(*(set(m) for m in measures.values()))):
-            raw = {t: measures[t].get(name) for t in TREATMENTS}
+            raw = {t: measures[t].get(name) for t in treatments}
             units = {value["unit"] for value in raw.values() if value is not None}
             values = {t: item["value"] if item is not None else None for t, item in raw.items()}
             reason = None
@@ -113,8 +136,10 @@ def matrix_contrasts(rows):
         blocks.append({"case": case, "iteration": iteration,
                        "order": cells["B"]["matrix"]["order"],
                        "classifications": classifications, "eligible": eligible,
-                       "project_measure_status": {t: cells[t]["matrix_project_measures"]["status"] for t in TREATMENTS},
+                       "project_measure_status": {t: cells[t]["matrix_project_measures"]["status"] for t in treatments},
                        "metrics": block_metrics})
-    return {"schema": SCHEMA, "block_count": len(blocks),
+    if len(schemas) > 1:
+        raise ValueError("cannot combine distinct matrix schemas")
+    return {"schema": ("opencode-eval-runner/matrix-contrasts/v2" if THREE_FACTOR_SCHEMA in schemas else SCHEMA), "block_count": len(blocks),
             "eligible_block_count": sum(block["eligible"] for block in blocks),
             "blocks": blocks}

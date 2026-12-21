@@ -16,7 +16,7 @@ from runner.eval_evidence import EvidenceRequirement
 from runner.eval_metrics import load_verified_metrics
 from runner.eval_matrix import (
     MatrixCell, MatrixProvenance, METADATA_KEY, TREATMENTS, TREATMENT_CHECK,
-    plan_matrix_blocks, validate_matrix_cells,
+    plan_matrix_blocks, validate_matrix_cells, THREE_FACTOR_TREATMENTS, THREE_FACTOR_SCHEMA,
 )
 from runner.eval_types import CheckOutcome, InvocationSpec, NormalizedCase, ArtifactIdentity, SemanticDecision
 
@@ -56,15 +56,16 @@ class Profile:
         cells = {}
         with tempfile.TemporaryDirectory(dir=self.root) as scratch:
             root = Path(scratch)
-            for treatment in TREATMENTS:
+            for treatment in order:
                 workspace = root / treatment
                 workspace.mkdir()
                 config_root = workspace / "config"
                 config_root.mkdir()
                 config = config_root / "opencode.json"
                 config.write_text("{}")
-                role = "a" * 64 if treatment in ("A", "AS") else None
-                skills = "b" * 64 if treatment in ("S", "AS") else None
+                role = "a" * 64 if "A" in treatment else None
+                skills = "b" * 64 if "S" in treatment else None
+                supplemental = "d" * 64 if "T" in treatment else None
                 spec = InvocationSpec(
                     transport="opencode", model="provider/model", reasoning=None,
                     agent="role" if role else "neutral", skill="skill" if skills else None,
@@ -76,7 +77,7 @@ class Profile:
                 )
                 cells[treatment] = MatrixCell(
                     treatment, spec, EvidenceRequirement(),
-                    MatrixProvenance("1" * 64, "2" * 64, "3" * 64, role, skills), {},
+                    MatrixProvenance("1" * 64, "2" * 64, "3" * 64, role, skills, supplemental), {},
                 )
             self.mutate(cells)
             self.current_cells = cells
@@ -124,6 +125,54 @@ class MatrixTests(unittest.TestCase):
             self.assertEqual({block["order"][position] for block in model["blocks"]}, set(TREATMENTS))
         self.assertEqual(len(set(model["blocks"][0]["cells"].values())), 4)
         self.assertEqual(model["blocks"][0]["cells"], model["blocks"][1]["cells"])
+
+    def test_three_factor_plan_and_retained_results(self):
+        code, stdout, _, invoke = self.cli("--matrix", "--matrix-three-factor", "--matrix-plan",
+                                          "--all", "--iterations", "8")
+        self.assertEqual(code, 0)
+        invoke.assert_not_called()
+        self.assertEqual(self.profile.prepare_calls, 0)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["schema"], THREE_FACTOR_SCHEMA)
+        self.assertEqual(plan["nominal_target_calls"], 64)
+        self.assertEqual(plan["maximum_judge_attempts"], 64)
+        for position in range(8):
+            self.assertEqual({b["order"][position] for b in plan["blocks"]}, set(THREE_FACTOR_TREATMENTS))
+        code, _, stderr, invoke = self.cli("--matrix", "--matrix-three-factor", "--all",
+            "--target-model", "provider/model", "--artifact-dir", str(self.artifacts))
+        self.assertEqual(code, 1, stderr)
+        self.assertEqual(invoke.call_count, 8)
+        metrics = load_verified_metrics(self.artifacts)
+        self.assertEqual({r["matrix"]["treatment"] for r in metrics["jobs"]}, set(THREE_FACTOR_TREATMENTS))
+        self.assertEqual(metrics["matrix_contrasts"]["schema"], "opencode-eval-runner/matrix-contrasts/v2")
+        store = RunArtifactStore(self.artifacts, metrics["run_id"])
+        for row in metrics["jobs"]:
+            metadata = store.read_job_artifact(ArtifactIdentity(store.run_id, row["case"], 1))["project_metadata"][METADATA_KEY]
+            self.assertEqual(metadata["schema"], THREE_FACTOR_SCHEMA)
+            self.assertEqual(metadata["declared_provenance"]["supplemental_sha256"],
+                             "d" * 64 if "T" in metadata["treatment"] else None)
+
+    def test_three_factor_contamination_fails_before_spend(self):
+        block = plan_matrix_blocks((CASE,), select_all=True, three_factor=True)[0]
+        with self.profile.prepare_matrix(CASE, 1, block.order) as cells:
+            validate_matrix_cells(block, cells)
+            for treatment, digest in (("AS", "d" * 64), ("AST", "e" * 64), ("ST", None)):
+                changed = dict(cells)
+                changed[treatment] = replace(cells[treatment], provenance=replace(
+                    cells[treatment].provenance, supplemental_sha256=digest))
+                with self.assertRaises(ValueError):
+                    validate_matrix_cells(block, changed)
+        self.profile.mutate = lambda cells: cells.update(AST=replace(cells["AST"],
+            provenance=replace(cells["AST"].provenance, supplemental_sha256="e" * 64)))
+        code, _, _, invoke = self.cli("--matrix", "--matrix-three-factor", "--all",
+            "--target-model", "provider/model", "--artifact-dir", str(self.artifacts))
+        self.assertEqual(code, 2)
+        invoke.assert_not_called()
+
+    def test_three_factor_flag_requires_matrix(self):
+        code, _, _, invoke = self.cli("--matrix-three-factor", "--list")
+        self.assertEqual(code, 2)
+        invoke.assert_not_called()
 
     def test_mismatched_preflight_blocks_all_invocations(self):
         def mutate(cells):

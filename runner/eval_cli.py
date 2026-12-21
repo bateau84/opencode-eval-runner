@@ -70,7 +70,8 @@ def add_eval_parser(subparsers: Any) -> argparse.ArgumentParser:
     run.add_argument("--family", choices=("agent-runtime", "skill"), help="Input contract family for --input.")
     run.add_argument("--skill", action="append", metavar="NAME", help="Skill identity; repeat once per input for combined skill runs.")
     run.add_argument("--ablation", action="store_true", help="Run the skill baseline/candidate paired lifecycle.")
-    run.add_argument("--matrix", action="store_true", help="Run controlled four-treatment blocks with an opted-in external profile.")
+    run.add_argument("--matrix", action="store_true", help="Run controlled matrix blocks with an opted-in external profile.")
+    run.add_argument("--matrix-three-factor", action="store_true", help="With --matrix, include the independent supplemental T factor (eight treatments).")
     run.add_argument("--matrix-plan", action="store_true", help="List the selected matrix blocks and nominal target calls without preparing or invoking them.")
     run.add_argument(
         "--list",
@@ -665,7 +666,7 @@ def _run_matrix_cli(
     import json
 
     from runner.eval_matrix import (
-        METADATA_KEY, SCHEMA, MatrixCell, execute_matrix_block, plan_matrix_blocks,
+        METADATA_KEY, MatrixCell, execute_matrix_block, plan_matrix_blocks,
     )
 
     prepare = getattr(profile, "prepare_matrix", None)
@@ -677,19 +678,22 @@ def _run_matrix_cli(
         raise EvalCommandError("matrix requires exactly one of --all or --cases")
     blocks = plan_matrix_blocks(
         cases, selectors=selectors, select_all=args.all, iterations=args.iterations,
+        three_factor=getattr(args, "matrix_three_factor", False),
     )
     if not blocks:
         raise EvalCommandError("selection matched no matrix cases")
     block_records = [block.record() for block in blocks]
-    matrix_manifest = {METADATA_KEY: {"schema": SCHEMA, "blocks": block_records}}
+    schema = blocks[0].schema
+    nominal = sum(len(block.order) for block in blocks)
+    matrix_manifest = {METADATA_KEY: {"schema": schema, "blocks": block_records}}
     if args.matrix_plan:
         if args.artifact_dir is not None:
             raise EvalCommandError("--matrix-plan does not write run artifacts")
         print(json.dumps({
-            "schema": SCHEMA, "blocks": block_records,
-            "nominal_target_calls": 4 * len(blocks),
-            "maximum_target_attempts": 4 * len(blocks) * (args.transport_retries + 1),
-            "maximum_judge_attempts": 4 * len(blocks) * (args.transport_retries + 1),
+            "schema": schema, "blocks": block_records,
+            "nominal_target_calls": nominal,
+            "maximum_target_attempts": nominal * (args.transport_retries + 1),
+            "maximum_judge_attempts": nominal * (args.transport_retries + 1),
         }, indent=2), file=stdout)
         return EVAL_EXIT_PASS
     if args.target_model is None:
@@ -783,8 +787,8 @@ def run_eval(
         _validate_cli_values(args)
         matrix = getattr(args, "matrix", False)
         matrix_plan = getattr(args, "matrix_plan", False)
-        if matrix_plan and not matrix:
-            raise EvalCommandError("--matrix-plan requires --matrix")
+        if (matrix_plan or getattr(args, "matrix_three_factor", False)) and not matrix:
+            raise EvalCommandError("--matrix-plan and --matrix-three-factor require --matrix")
         if matrix and (not args.profile or args.input is not None):
             raise EvalCommandError("--matrix requires an external --profile")
         if matrix and (getattr(args, "metrics_run", None) or args.render_run):
