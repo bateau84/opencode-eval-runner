@@ -162,6 +162,15 @@ RUNTIME-01 runtime     runtime
 
 The columns are canonical case ID, execution lane, and non-canonical selector aliases. <code>--list</code> performs discovery/validation only. It does not call <code>prepare</code>, construct invocation specs, or run target/judge inference.
 
+Built-in families support the same offline list operation. Run it from the evaluated project's root to validate the complete explicitly supplied input set and referenced project resources, and see the exact canonical case IDs before spending inference:
+
+~~~bash
+opencode-eval-runner eval --family skill \\
+  --input skills/example/evals/evals.json --skill example --list
+~~~
+
+No target/judge model, model catalog, immutable image, credentials, or container execution is required. Invalid fields, duplicate identities and unavailable project skill/agent files fail with a nonzero exit status before selection. The native runner input contract remains strict; this command does not migrate project-specific formats. In built-in mode, do not combine `--list` with live selection or artifact/output options. Listing does not qualify provider routing or runtime evidence.
+
 ## Spend safeguard and selection
 
 A live eval never means "all cases" implicitly.

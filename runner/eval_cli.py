@@ -834,15 +834,15 @@ def run_eval(
         else:
             if args.family is None:
                 raise EvalCommandError("--family is required with --input")
-            if args.list:
-                raise EvalCommandError("--list is available only with --profile")
+            if args.list and (args.all or args.cases or args.format is not None or args.output is not None or args.artifact_dir is not None):
+                raise EvalCommandError("built-in --list validates every input; it cannot be combined with selection or output options")
             input_paths = args.input if isinstance(args.input, list) else [args.input]
             skill_bindings = args.skill or []
             if skill_bindings and args.family != "skill":
                 raise EvalCommandError("--skill is only valid with --family skill")
             if args.ablation and args.family != "skill":
                 raise EvalCommandError("--ablation is only valid with --family skill")
-            if args.target_model is None or not args.target_model.strip():
+            if not args.list and (args.target_model is None or not args.target_model.strip()):
                 raise EvalCommandError("--target-model is required for built-in eval")
             target_transport = args.target_transport or "opencode"
             judge_transport = args.judge_transport or "opencode"
@@ -850,13 +850,14 @@ def run_eval(
                 raise EvalCommandError("built-in evaluations support only the opencode transport")
             args.target_transport = target_transport
             args.judge_transport = judge_transport
-            try:
-                args.opencode_image = validate_immutable_image_identity(
-                    os.environ.get("OPENCODE_EVAL_RUNNER_OPENCODE_IMAGE")
-                )
-            except ImageSelectionError as exc:
-                raise EvalCommandError(str(exc)) from exc
-            args.judge_model = args.judge_model or args.target_model
+            if not args.list:
+                try:
+                    args.opencode_image = validate_immutable_image_identity(
+                        os.environ.get("OPENCODE_EVAL_RUNNER_OPENCODE_IMAGE")
+                    )
+                except ImageSelectionError as exc:
+                    raise EvalCommandError(str(exc)) from exc
+                args.judge_model = args.judge_model or args.target_model
             if args.family == "agent-runtime" and len(input_paths) != 1:
                 raise EvalCommandError("multiple inputs are supported only for --family skill")
             source = load_evaluation_inputs(input_paths, family=args.family, skills=skill_bindings)
