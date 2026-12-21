@@ -189,6 +189,25 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(measure["values"], values)
         self.assertEqual(measure["contrasts"]["interaction"], 0.25)
 
+    def test_unassessable_first_cell_does_not_poison_later_judge_controls(self):
+        original = self.profile.deterministic_checks
+        self.profile.deterministic_checks = lambda case, prepared, target, readiness: (
+            *original(case, prepared, target, readiness),
+            CheckOutcome("response-evidence", "non-evidence" if prepared == "B" else "pass", "fixture", {}))
+        self.profile.judge_spec = lambda case, prepared, target, checks: (
+            None if prepared == "B" else replace(self.profile.current_cells[prepared].target_spec,
+                agent="judge", skill=None, prompt="judge " + prepared))
+        self.profile.parse_judge = lambda case, prepared, judge: SemanticDecision("pass", "quality", {})
+        code, _, stderr, invoke = self.cli("--matrix", "--all", "--target-model", "provider/model",
+                                          "--artifact-dir", str(self.artifacts))
+        self.assertEqual(code, 1, stderr)
+        self.assertEqual(invoke.call_count, 7)
+        report = load_verified_metrics(self.artifacts)["matrix_contrasts"]["blocks"][0]
+        self.assertEqual(report["classifications"]["B"], "non-evidence")
+        self.assertFalse(report["eligible"])
+        self.assertEqual({t: report["classifications"][t] for t in ("A", "S", "AS")},
+                         {"A": "pass", "S": "pass", "AS": "pass"})
+
     def test_no_judge_spend_when_exposure_invalid(self):
         self.profile.contaminated = "S"
         original = self.profile.judge_spec
