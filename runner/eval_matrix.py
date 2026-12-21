@@ -210,6 +210,10 @@ class _MatrixCallbacks:
     def judge_spec(self, case, prepared, target, checks):
         if not any(check.name == TREATMENT_CHECK and check.status == "pass" for check in checks):
             return None
+        # An already unassessable target must not establish a different judge
+        # control contract for the otherwise assessable cells of the block.
+        if any(check.status == "non-evidence" for check in checks):
+            return None
         spec = self.profile.judge_spec(case, prepared, target, checks)
         if spec is not None and not isinstance(spec, InvocationSpec):
             raise TypeError("matrix judge must return InvocationSpec or None")
@@ -252,12 +256,14 @@ def execute_matrix_block(
             judge_retry_policy=retry_policy, judge_max_attempts=max_attempts,
             judge_invoker=invoker, judge_sleep=sleep,
         )
-        if result.judge_contract_failure is not None or not any(
+        if (result.judge_contract_failure is not None
+            or any(check.status == "non-evidence" for check in result.deterministic_checks)
+            or not any(
             check.name == TREATMENT_CHECK and check.status == "pass"
             for check in result.deterministic_checks
-        ):
-            # A failed exposure does not constitute behavioral failure even
-            # when another deterministic check failed.
+        )):
+            # A matrix cell with unestablished evidence is not comparable, even
+            # if another deterministic check established a behavioral failure.
             result = replace(result, classification="non-evidence")
         # Callbacks see the original, shared case. Only persistence adopts the
         # stable treatment-specific identity.
