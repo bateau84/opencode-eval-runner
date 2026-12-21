@@ -104,6 +104,28 @@ class TestMetrics(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(payload), result)
 
+    def test_reported_step_usage_is_retained_without_claiming_billing(self):
+        attempt = phase_attempt(text="answer")
+        events = [
+            {"type": "step_start", "sessionID": "s",
+             "part": {"type": "step-start", "id": "start", "messageID": "m", "sessionID": "s"}},
+            {"type": "step_finish", "sessionID": "s",
+             "part": {"type": "step-finish", "id": "finish", "messageID": "m", "sessionID": "s",
+                      "tokens": {"input": 8, "output": 4, "reasoning": 1,
+                                 "cache": {"read": 3, "write": 0}}, "cost": 0.01}},
+        ]
+        stdout = "".join(json.dumps(event) + "\n" for event in events)
+        attempt["result"].update({"transport": "opencode", "session_id": "s", "stdout": stdout,
+                                  "stdout_total_chars": len(stdout), "stdout_truncated": False})
+        data = artifact(self.identity, attempts=[attempt])
+        self.store.write_job_artifact(self.identity, data)
+        self.manifest([self.job()])
+        row = load_verified_metrics(self.root)["jobs"][0]["sides"][0]["target"]["attempts"][0]
+        self.assertEqual(row["observed_root_step_usage"]["reported_tokens"]["non_cached_input"], 8)
+        self.assertEqual(row["observed_root_step_usage"]["reported_cost_usd"], 0.01)
+        self.assertIsNone(row["token_usage"])
+        self.assertIsNone(row["monetary_cost"])
+
     def test_paired_order_non_evidence_and_unsupported_coverage(self):
         baseline = artifact(self.identity, "non-evidence", attempts=[
             phase_attempt(evidence=unsupported_runtime_evidence("fixture"))
