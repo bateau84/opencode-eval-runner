@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from runner.eval_artifacts import RunArtifactStore, canonical_json_bytes
+from runner.eval_matrix import METADATA_KEY, SCHEMA as MATRIX_SCHEMA, TREATMENTS, matrix_cell_id
 from runner.eval_output import EvalOutputError, write_output_bytes
 from runner.eval_step_usage import observed_root_step_usage
 from runner.eval_types import ArtifactIdentity
@@ -98,6 +99,34 @@ def _side_metrics(artifact: dict[str, Any], side: str, path: str) -> dict[str, A
     }
 
 
+def _matrix_index(manifest: dict[str, Any]) -> dict[tuple[str, int], dict[str, Any]] | None:
+    plan = manifest.get("project_metadata", {}).get(METADATA_KEY)
+    if plan is None:
+        return None
+    _require(manifest["summary"].get("status") in {"pass", "verdict"},
+             "matrix run did not complete")
+    _require(isinstance(plan, dict) and plan.get("schema") == MATRIX_SCHEMA
+             and isinstance(plan.get("blocks"), list) and bool(plan["blocks"]),
+             "invalid matrix plan")
+    index = {}
+    for block in plan["blocks"]:
+        _require(isinstance(block, dict), "invalid matrix block")
+        case, iteration, order, cells = (block.get(k) for k in ("case", "iteration", "order", "cells"))
+        _require(isinstance(case, str) and bool(case) and type(iteration) is int and iteration >= 1,
+                 "invalid matrix block identity")
+        _require(isinstance(order, list) and len(order) == 4 and all(isinstance(t, str) for t in order)
+                 and set(order) == set(TREATMENTS) and isinstance(cells, dict)
+                 and set(cells) == set(TREATMENTS), "invalid matrix treatment order")
+        for treatment in order:
+            cell = cells[treatment]
+            _require(cell == matrix_cell_id(case, treatment), "invalid matrix cell identity")
+            key = (cell, iteration)
+            _require(key not in index, "duplicate matrix cell")
+            index[key] = {"schema": MATRIX_SCHEMA, "case": case, "iteration": iteration,
+                          "treatment": treatment, "order": order}
+    return index
+
+
 def load_verified_metrics(run_directory: str | Path) -> dict[str, Any]:
     """Project every planned job from verified single or paired records.
 
@@ -116,6 +145,7 @@ def load_verified_metrics(run_directory: str | Path) -> dict[str, Any]:
     manifest = store.read_run_manifest()
     _require(manifest["summary"].get("status") != "running", "run is still running")
     _require(bool(manifest["jobs"]), "run contains no planned jobs")
+    matrix_index = _matrix_index(manifest)
     rows = []
     seen = set()
     for job in manifest["jobs"]:
@@ -137,11 +167,22 @@ def load_verified_metrics(run_directory: str | Path) -> dict[str, Any]:
             if job.get("status") is not None:
                 _require(job["status"] == artifact["classification"],
                          "manifest classification contradicts artifact")
-            rows.append({
+            row = {
                 "case": case, "iteration": iteration,
                 "pair": None, "sides": [_side_metrics(artifact, "single", single)],
-            })
+            }
+            actual = artifact.get("project_metadata", {}).get(METADATA_KEY)
+            if matrix_index is not None:
+                expected = matrix_index.get((case, iteration))
+                _require(expected is not None and isinstance(actual, dict) and all(
+                    actual.get(key) == value for key, value in expected.items()
+                ), "matrix artifact identity contradicts manifest")
+                row["matrix"] = expected
+            else:
+                _require(actual is None, "matrix artifact missing matrix manifest")
+            rows.append(row)
         elif path == paired:
+            _require(matrix_index is None, "matrix cell must be a single-sided artifact")
             pair = store.read_paired_job_artifact(identity)
             comparison = pair.get("comparison")
             if job.get("status") is not None and comparison is not None:
@@ -166,6 +207,7 @@ def load_verified_metrics(run_directory: str | Path) -> dict[str, Any]:
             })
         else:
             raise EvalOutputError("manifest artifact path does not match planned identity")
+    _require(matrix_index is None or seen == set(matrix_index), "matrix manifest is incomplete")
     return {
         "schema": METRICS_SCHEMA,
         "run_id": store.run_id,
