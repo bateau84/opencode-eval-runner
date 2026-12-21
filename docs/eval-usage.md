@@ -504,7 +504,41 @@ requested invocation identity and task-prompt digest in project metadata.
 Every completed cell is persisted immediately. Orchestration failure stops
 subsequent blocks and preserves completed records; offline metrics refuse an
 incomplete matrix and join each verified cell to its original block identity.
-No averaging, factorial effect estimates or promotion decision are implied by
-a complete run. Those require project-owned rubric and analysis, with eligibility
-and missing evidence handled explicitly. No provider-backed treatment qualification
+A complete run alone does not imply improvement or promotion. The offline
+measurement export provides descriptive matched-block contrasts, not pooled
+estimates, significance claims or automated decisions. No provider-backed treatment qualification
 is included in this implementation.
+
+### Offline matched-block contrasts
+
+The existing `eval --metrics-run RUN_DIR` JSON export includes
+`matrix_contrasts` for complete matrix runs. Each original case/repetition
+contains four values and A−B, S−B, AS−B, AS−A, AS−S and AS−A−S+B for
+each numeric measure. No contrast is made when any cell is non-evidence,
+when a measure is unavailable, or when units differ. The observed values
+remain available for diagnostics. No averaging across cases, repetitions,
+or scenario families is done by the runner. A difference is descriptive,
+not an attribution of cause or proof of improvement.
+
+The generic measurements include target and judge attempts, retries, attempt
+duration, final recorded output size, observed runtime boundary starts, and
+limited reported root-step usage and cost. Total token counts and actual
+billed amounts remain unavailable. Usage and tool totals require observed
+values on every attempt in the phase; an absent value is not a zero.
+
+A project may optionally emit named numerical measurements in its validated
+semantic decision's `data.matrix_measures` object, for example:
+
+```json
+{"matrix_measures":{"decision-quality":{"unit":"ratio","value":0.75}}}
+```
+
+Names and units are lower-case stable identifiers (letters, digits, dots,
+underscores and hyphens, 1–64 characters, starting with a letter). Each entry
+has exactly one finite JSON number (within the interoperable integer range)
+or null, and a unit. Invalid measurement metadata is marked invalid and
+excluded from the analysis; it does not erase raw artifacts or the original
+classification. The project owns the definition, rubric, direction of
+improvement, and evidence for each measure. The export does not forward
+arbitrary semantic data or judge rationale. Keep the original rubric and
+full artifact evidence for interpretation.

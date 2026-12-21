@@ -18,7 +18,7 @@ from runner.eval_matrix import (
     MatrixCell, MatrixProvenance, METADATA_KEY, TREATMENTS, TREATMENT_CHECK,
     plan_matrix_blocks, validate_matrix_cells,
 )
-from runner.eval_types import CheckOutcome, InvocationSpec, NormalizedCase, ArtifactIdentity
+from runner.eval_types import CheckOutcome, InvocationSpec, NormalizedCase, ArtifactIdentity, SemanticDecision
 
 CASE = NormalizedCase("decision", ("decision",), "standard", {}, {})
 
@@ -79,6 +79,7 @@ class Profile:
                     MatrixProvenance("1" * 64, "2" * 64, "3" * 64, role, skills), {},
                 )
             self.mutate(cells)
+            self.current_cells = cells
             yield cells
 
     def deterministic_checks(self, case, prepared, target, readiness):
@@ -169,6 +170,24 @@ class MatrixTests(unittest.TestCase):
         metrics = load_verified_metrics(self.artifacts)
         self.assertEqual({row["matrix"]["treatment"] for row in metrics["jobs"]}, set(TREATMENTS))
         self.assertTrue(all(row["matrix"]["case"] == CASE.id for row in metrics["jobs"]))
+
+    def test_project_judge_measure_contrasts_from_verified_artifacts(self):
+        self.profile.judge_spec = lambda case, prepared, target, checks: replace(
+            self.profile.current_cells[prepared].target_spec,
+            prompt="judge " + prepared, agent="judge", skill=None)
+        values = {"B": 0.25, "A": 0.5, "S": 0.5, "AS": 1.0}
+        self.profile.parse_judge = lambda case, prepared, judge: SemanticDecision(
+            "pass", "quality", {"matrix_measures": {"decision-quality": {
+                "unit": "ratio", "value": values[prepared]}}})
+        code, _, stderr, invoke = self.cli("--matrix", "--all", "--target-model", "provider/model",
+                                          "--artifact-dir", str(self.artifacts))
+        self.assertEqual(code, 1, stderr)
+        self.assertEqual(invoke.call_count, 8)
+        report = load_verified_metrics(self.artifacts)["matrix_contrasts"]
+        self.assertEqual(report["eligible_block_count"], 1)
+        measure = report["blocks"][0]["metrics"]["project.decision-quality"]
+        self.assertEqual(measure["values"], values)
+        self.assertEqual(measure["contrasts"]["interaction"], 0.25)
 
     def test_no_judge_spend_when_exposure_invalid(self):
         self.profile.contaminated = "S"

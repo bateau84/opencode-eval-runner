@@ -8,6 +8,7 @@ from typing import Any
 
 from runner.eval_artifacts import RunArtifactStore, canonical_json_bytes
 from runner.eval_matrix import METADATA_KEY, SCHEMA as MATRIX_SCHEMA, TREATMENTS, matrix_cell_id
+from runner.eval_matrix_metrics import matrix_contrasts, project_measures
 from runner.eval_output import EvalOutputError, write_output_bytes
 from runner.eval_step_usage import observed_root_step_usage
 from runner.eval_types import ArtifactIdentity
@@ -178,6 +179,7 @@ def load_verified_metrics(run_directory: str | Path) -> dict[str, Any]:
                     actual.get(key) == value for key, value in expected.items()
                 ), "matrix artifact identity contradicts manifest")
                 row["matrix"] = expected
+                row["matrix_project_measures"] = project_measures(artifact["judge"]["semantic"])
             else:
                 _require(actual is None, "matrix artifact missing matrix manifest")
             rows.append(row)
@@ -208,13 +210,16 @@ def load_verified_metrics(run_directory: str | Path) -> dict[str, Any]:
         else:
             raise EvalOutputError("manifest artifact path does not match planned identity")
     _require(matrix_index is None or seen == set(matrix_index), "matrix manifest is incomplete")
-    return {
+    report = {
         "schema": METRICS_SCHEMA,
         "run_id": store.run_id,
         "manifest_sha256": hashlib.sha256(canonical_json_bytes(manifest)).hexdigest(),
         "planned_job_count": len(manifest["jobs"]),
         "jobs": rows,
     }
+    if matrix_index is not None:
+        report["matrix_contrasts"] = matrix_contrasts(rows)
+    return report
 
 
 def write_metrics(run_directory: str | Path, destination: str | None, stdout: Any) -> None:
